@@ -103,6 +103,66 @@ qiladi. API kalitlarini `app.js` yoki HTMLga yozmang.
 | `GEF_ROUTER_URL`, `GEF_GEOCODER_URL`, `GEF_CONTACT` | Yo‘l, manzil qidiruvi va provayder bilan aloqa sozlamalari |
 | `GEF_TILE_LIGHT`, `GEF_TILE_DARK`, `GEF_TILE_ATTRIBUTION` | Xarita plitkalari va provayder attribution matni |
 
+## AI camera queue integration
+
+The local GEF AI laptop can publish queue readings to this cloud application
+without a browser login. The camera endpoint is machine-to-machine and is
+disabled until `GEF_CAMERA_API_KEY` is set to a random secret of at least
+32 characters in the Railway environment.
+
+- Endpoint: `POST /api/ai/queue`
+- Header: `X-GEF-Camera-Key: <GEF_CAMERA_API_KEY>`
+- Transport: HTTPS only in production.
+- Body: JSON; images and video are not uploaded.
+
+Example body (the server calculates `status`; clients send only the measured
+car count):
+
+```json
+{
+  "station_id": 12,
+  "camera_id": "hicamera_01",
+  "category": "fuel",
+  "cars": 6,
+  "captured_at": "2026-12-12T13:40:00+05:00"
+}
+```
+
+The station must exist and have a product in the submitted category.
+`station_id` is the numeric ID returned by `GET /api/stations?category=fuel`.
+The `camera_id` should be a stable identifier for the laptop camera. The
+timestamp must include a timezone.
+
+Queue status thresholds are calculated server-side:
+
+- `0–3` cars: `green`
+- `4–6` cars: `yellow`
+- `7+` cars: `red`
+
+The latest reading is stored in the database and included in station/map API
+responses. Public map markers and station cards use the current category's
+queue status. By default, readings older than 75 seconds are treated as
+`unknown` and are no longer shown as current. Change this with
+`GEF_QUEUE_FRESH_SECONDS` (minimum 30 seconds).
+
+Configure Railway variables:
+
+```text
+GEF_CAMERA_API_KEY=<same random secret as the laptop>
+GEF_QUEUE_FRESH_SECONDS=75
+```
+
+Generate the key locally with:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Do not commit the secret, put it in frontend JavaScript, or send it over
+plain HTTP. The laptop should capture and analyze a frame locally every
+20 seconds, then send only the JSON reading to this endpoint.
+
+
 ## GitHubga push qilish
 
 GitHubda yangi **bo‘sh repository** yarating. Quyidagi buyruqlarni `app.py`
