@@ -1594,10 +1594,11 @@ def run_tests():
 
             # The machine endpoint is independent from browser login/CSRF,
             # but must reject requests without the camera secret.
-            denied = self.client.post(
-                endpoint, json.dumps(payload), content_type="application/json"
-            )
-            self.assertEqual(denied.status_code, 503)
+            with patch.dict(os.environ, {"GEF_CAMERA_API_KEY": ""}):
+                denied = self.client.post(
+                    endpoint, json.dumps(payload), content_type="application/json"
+                )
+                self.assertEqual(denied.status_code, 503)
 
             with patch.dict(os.environ, {"GEF_CAMERA_API_KEY": camera_key}):
                 denied = self.client.post(
