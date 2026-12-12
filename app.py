@@ -1579,6 +1579,53 @@ def run_tests():
             response = c.post("/api/support",json.dumps({"message":"Test"}),content_type="application/json",HTTP_X_CSRFTOKEN=token)
             self.assertEqual(response.status_code,200)
 
+        def test_ai_camera_queue_ingest_auth_thresholds_and_public_data(self):
+            station = self.station("fuel")
+            camera_key = "test-camera-secret-key-at-least-32-chars"
+            endpoint = "/api/ai/queue"
+
+            payload = {
+                "station_id": station.id,
+                "camera_id": "hicamera_test",
+                "category": "fuel",
+                "cars": 6,
+                "captured_at": timezone.now().isoformat(),
+            }
+
+            # The machine endpoint is independent from browser login/CSRF,
+            # but must reject requests without the camera secret.
+            denied = self.client.post(
+                endpoint, json.dumps(payload), content_type="application/json"
+            )
+            self.assertEqual(denied.status_code, 503)
+
+            with patch.dict(os.environ, {"GEF_CAMERA_API_KEY": camera_key}):
+                denied = self.client.post(
+                    endpoint, json.dumps(payload), content_type="application/json",
+                    HTTP_X_GEF_CAMERA_KEY="wrong-key"
+                )
+                self.assertEqual(denied.status_code, 401)
+
+                for cars, expected in ((3, "green"), (6, "yellow"), (9, "red")):
+                    payload["cars"] = cars
+                    payload["captured_at"] = timezone.now().isoformat()
+                    response = self.client.post(
+                        endpoint, json.dumps(payload), content_type="application/json",
+                        HTTP_X_GEF_CAMERA_KEY=camera_key
+                    )
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertEqual(response.json()["status"], expected)
+
+            self.assertEqual(
+                QueueState.objects.filter(
+                    station=station, camera_id="hicamera_test", category="fuel"
+                ).count(),
+                1,
+            )
+            public = station_data(get_station(station.id))
+            self.assertEqual(public["queue"]["fuel"]["cars"], 9)
+            self.assertEqual(public["queue"]["fuel"]["status"], "red")
+
         def test_route_provider_failure_creates_no_visit(self):
             station = self.station()
             d = {"station_id":station.id,"lat":41.3,"lng":69.2,"accuracy":10,"manual":False}
