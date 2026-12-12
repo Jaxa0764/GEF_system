@@ -1756,3 +1756,18 @@ summary:focus-visible {
   color: #fecaca;
   background: #7f1d1d;
 }
+
+
+.pin-inner.queue-unknown {
+  background: #64748b;
+}
+.queue-badge.unknown,
+.queue-marker-line.unknown {
+  color: #334155;
+  background: #e2e8f0;
+}
+[data-theme="dark"] .queue-badge.unknown,
+[data-theme="dark"] .queue-marker-line.unknown {
+  color: #e2e8f0;
+  background: #334155;
+}
