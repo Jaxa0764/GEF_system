@@ -1704,3 +1704,55 @@ summary:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+
+/* Live AI queue status */
+.pin-inner.queue-green {
+  background: #16a34a;
+}
+.pin-inner.queue-yellow {
+  background: #eab308;
+}
+.pin-inner.queue-red {
+  background: #dc2626;
+}
+.queue-badge {
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+.queue-badge.green,
+.queue-marker-line.green {
+  color: #166534;
+  background: #dcfce7;
+}
+.queue-badge.yellow,
+.queue-marker-line.yellow {
+  color: #854d0e;
+  background: #fef9c3;
+}
+.queue-badge.red,
+.queue-marker-line.red {
+  color: #991b1b;
+  background: #fee2e2;
+}
+.queue-marker-line {
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+[data-theme="dark"] .queue-badge.green,
+[data-theme="dark"] .queue-marker-line.green {
+  color: #bbf7d0;
+  background: #14532d;
+}
+[data-theme="dark"] .queue-badge.yellow,
+[data-theme="dark"] .queue-marker-line.yellow {
+  color: #fef08a;
+  background: #713f12;
+}
+[data-theme="dark"] .queue-badge.red,
+[data-theme="dark"] .queue-marker-line.red {
+  color: #fecaca;
+  background: #7f1d1d;
+}
