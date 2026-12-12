@@ -196,7 +196,7 @@ from django.urls import path, re_path
 
 
 from django.utils import timezone
-from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.csrf import ensure_csrf_cookie, csrf_exempt
 
 class GEFModel(models.Model):
     class Meta:
@@ -239,6 +239,20 @@ class Product(GEFModel):
     connectors = models.CharField(max_length=200, blank=True)
     class Meta(GEFModel.Meta):
         constraints = [models.UniqueConstraint(fields=["station", "category", "grade"], name="gef_unique_product")]
+
+class QueueState(GEFModel):
+    station = models.ForeignKey(Station, on_delete=models.CASCADE, related_name="queue_states")
+    camera_id = models.CharField(max_length=64)
+    category = models.CharField(max_length=10)
+    cars = models.PositiveSmallIntegerField(default=0)
+    status = models.CharField(max_length=10, default="green")
+    captured_at = models.DateTimeField()
+    received_at = models.DateTimeField(default=timezone.now)
+    class Meta(GEFModel.Meta):
+        constraints = [models.UniqueConstraint(
+            fields=["station", "camera_id", "category"],
+            name="gef_queue_source_unique"
+        )]
 
 class Favorite(GEFModel):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -286,7 +300,7 @@ class Audit(GEFModel):
     snapshot = models.JSONField(default=dict)
     created_at = models.DateTimeField(default=timezone.now)
 
-CUSTOM_MODELS = [Profile, Station, Product, Favorite, Rating, Navigation, Support, Audit]
+CUSTOM_MODELS = [Profile, Station, Product, QueueState, Favorite, Rating, Navigation, Support, Audit]
 
 def migrate_database(verbosity=0):
     """Built-in Django migrations + an embedded, recorded application migration."""
@@ -304,6 +318,11 @@ def migrate_database(verbosity=0):
         with connection.schema_editor() as editor:
             migration.apply(state, editor)
         recorder.record_applied("gef", "0001_initial_single_file")
+    # Additive upgrade for databases that already recorded the original
+    # single-file migration before QueueState was introduced.
+    if QueueState._meta.db_table not in connection.introspection.table_names():
+        with connection.schema_editor() as editor:
+            editor.create_model(QueueState)
 
 class APIError(Exception):
     def __init__(self, code, status=400, details=None):
@@ -435,6 +454,31 @@ def open_now(station, at=None):
             return True
     return False
 
+def station_queue_data(station):
+    """Return the newest AI queue reading per category, hiding stale readings."""
+    try:
+        fresh_seconds = max(30, min(3600, int(os.environ.get("GEF_QUEUE_FRESH_SECONDS", "75"))))
+    except (TypeError, ValueError):
+        fresh_seconds = 75
+    now = timezone.now()
+    result = {}
+    rows = QueueState.objects.filter(station_id=station.id).order_by("-received_at")
+    for row in rows:
+        if row.category in result:
+            continue
+        age = max(0.0, (now - row.received_at).total_seconds())
+        stale = age > fresh_seconds
+        result[row.category] = {
+            "cars": None if stale else row.cars,
+            "status": "unknown" if stale else row.status,
+            "stale": stale,
+            "camera_id": row.camera_id,
+            "captured_at": row.captured_at.isoformat(),
+            "received_at": row.received_at.isoformat(),
+            "age_seconds": int(age),
+        }
+    return result
+
 def station_data(station, request=None, origin=None):
     products = list(station.products.all())
     ratings = list(station.ratings.all())
@@ -445,7 +489,7 @@ def station_data(station, request=None, origin=None):
     return {"id": station.id, "name": local.get("name") or station.name, "address": local.get("address") or station.address,
             "description": local.get("description") or station.description, "localized": station.localized,
             "lat": station.latitude, "lng": station.longitude,
-            "categories": sorted(set(p.category for p in products)), "open": open_now(station),
+            "categories": sorted(set(p.category for p in products)), "open": open_now(station), "queue": station_queue_data(station),
             "schedule": station.schedule, "temporarily_closed": station.temporarily_closed, "published": station.published,
             "demo": station.demo, "updated_at": station.updated_at.isoformat(), "created_at": station.created_at.isoformat(),
             "rating": round(average, 2), "ratings_count": len(ratings), "visits": visits,
@@ -882,7 +926,7 @@ def api_dispatch(request, endpoint):
         page = int(number(request.GET.get("page",1),1,1_000_000))
         start = (page-1)*9
         return {"items":rows[start:start+9],"total":len(rows),"page":page,"page_size":9,
-                "map_stations":[{k:s[k] for k in ("id","name","lat","lng","categories","open","demo")} for s in rows],
+                "map_stations":[{k:s[k] for k in ("id","name","lat","lng","categories","open","demo","queue")} for s in rows],
                 "grades":sorted(set(p.grade for p in Product.objects.filter(category="fuel",station__published=True)))}
     match = re.fullmatch(r"stations/(\d+)",endpoint)
     if match and method == "GET":
@@ -1126,8 +1170,105 @@ def static_asset(request, filename):
 
 
 
+
+@csrf_exempt
+def ai_queue_ingest(request):
+    """Authenticated machine-to-machine endpoint for the local GEF AI camera."""
+    def response(data, status=200):
+        out = JsonResponse(data, status=status, json_dumps_params={"ensure_ascii": False})
+        out["Cache-Control"] = "no-store"
+        return out
+
+    if request.method != "POST":
+        return response({"error": "method_not_allowed"}, 405)
+
+    expected_key = (os.environ.get("GEF_CAMERA_API_KEY") or "").strip()
+    supplied_key = request.headers.get("X-GEF-Camera-Key", "")
+    if len(expected_key) < 32:
+        return response({"error": "camera_ingest_not_configured"}, 503)
+    if not supplied_key or not secrets.compare_digest(expected_key, supplied_key):
+        return response({"error": "camera_unauthorized"}, 401)
+
+    if len(request.body) > 16_384:
+        return response({"error": "payload_too_large"}, 413)
+
+    try:
+        data = json.loads(request.body or b"{}")
+        if not isinstance(data, dict):
+            return response({"error": "invalid_data"}, 400)
+
+        station_id = data.get("station_id")
+        cars = data.get("cars")
+        category = data.get("category")
+        camera_id = data.get("camera_id")
+        captured_raw = data.get("captured_at")
+
+        if isinstance(station_id, bool) or not isinstance(station_id, int) or station_id <= 0:
+            return response({"error": "station_id_invalid"}, 422)
+        if category not in ("fuel", "metan", "propan", "elektr"):
+            return response({"error": "category_invalid"}, 422)
+        if not isinstance(camera_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,64}", camera_id):
+            return response({"error": "camera_id_invalid"}, 422)
+        if isinstance(cars, bool) or not isinstance(cars, int) or not 0 <= cars <= 500:
+            return response({"error": "cars_invalid"}, 422)
+        if not isinstance(captured_raw, str) or len(captured_raw) > 64:
+            return response({"error": "captured_at_invalid"}, 422)
+
+        try:
+            captured_at = datetime.fromisoformat(captured_raw.replace("Z", "+00:00"))
+        except ValueError:
+            return response({"error": "captured_at_invalid"}, 422)
+        if not timezone.is_aware(captured_at):
+            return response({"error": "captured_at_timezone_required"}, 422)
+
+        now = timezone.now()
+        if captured_at > now + timedelta(minutes=2) or captured_at < now - timedelta(minutes=5):
+            return response({"error": "captured_at_out_of_range"}, 422)
+
+        try:
+            rate_limit(request, "ai_queue_" + camera_id, 10, 60)
+        except APIError as error:
+            return response({"error": error.code}, error.status)
+
+        station = Station.objects.filter(pk=station_id).first()
+        if not station:
+            return response({"error": "station_missing"}, 404)
+        if not Product.objects.filter(station=station, category=category).exists():
+            return response({"error": "station_category_missing"}, 422)
+
+        status = "green" if cars <= 3 else "yellow" if cars <= 6 else "red"
+        queue, _ = QueueState.objects.update_or_create(
+            station=station,
+            camera_id=camera_id,
+            category=category,
+            defaults={
+                "cars": cars,
+                "status": status,
+                "captured_at": captured_at,
+                "received_at": now,
+            },
+        )
+
+        return response({
+            "ok": True,
+            "station_id": station.id,
+            "camera_id": queue.camera_id,
+            "category": queue.category,
+            "cars": queue.cars,
+            "status": queue.status,
+            "captured_at": queue.captured_at.isoformat(),
+            "received_at": queue.received_at.isoformat(),
+        })
+    except (ValueError, TypeError, OverflowError):
+        return response({"error": "invalid_data"}, 400)
+    except Exception:
+        logging.exception("GEF AI queue ingest failed")
+        return response({"error": "server_error"}, 500)
+
+
 urlpatterns = [
     path("", index),
+    path("api/ai/queue", ai_queue_ingest),
     path("api/<path:endpoint>", api),
     path("avatar/<int:uid>", avatar),
     path("static/<path:filename>", static_asset),
@@ -1437,6 +1578,54 @@ def run_tests():
             token = c.cookies["csrftoken"].value
             response = c.post("/api/support",json.dumps({"message":"Test"}),content_type="application/json",HTTP_X_CSRFTOKEN=token)
             self.assertEqual(response.status_code,200)
+
+        def test_ai_camera_queue_ingest_auth_thresholds_and_public_data(self):
+            station = self.station("fuel")
+            camera_key = "test-camera-secret-key-at-least-32-chars"
+            endpoint = "/api/ai/queue"
+
+            payload = {
+                "station_id": station.id,
+                "camera_id": "hicamera_test",
+                "category": "fuel",
+                "cars": 6,
+                "captured_at": timezone.now().isoformat(),
+            }
+
+            # The machine endpoint is independent from browser login/CSRF,
+            # but must reject requests without the camera secret.
+            with patch.dict(os.environ, {"GEF_CAMERA_API_KEY": ""}):
+                denied = self.client.post(
+                    endpoint, json.dumps(payload), content_type="application/json"
+                )
+                self.assertEqual(denied.status_code, 503)
+
+            with patch.dict(os.environ, {"GEF_CAMERA_API_KEY": camera_key}):
+                denied = self.client.post(
+                    endpoint, json.dumps(payload), content_type="application/json",
+                    HTTP_X_GEF_CAMERA_KEY="wrong-key"
+                )
+                self.assertEqual(denied.status_code, 401)
+
+                for cars, expected in ((3, "green"), (6, "yellow"), (9, "red")):
+                    payload["cars"] = cars
+                    payload["captured_at"] = timezone.now().isoformat()
+                    response = self.client.post(
+                        endpoint, json.dumps(payload), content_type="application/json",
+                        HTTP_X_GEF_CAMERA_KEY=camera_key
+                    )
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertEqual(response.json()["status"], expected)
+
+            self.assertEqual(
+                QueueState.objects.filter(
+                    station=station, camera_id="hicamera_test", category="fuel"
+                ).count(),
+                1,
+            )
+            public = station_data(get_station(station.id))
+            self.assertEqual(public["queue"]["fuel"]["cars"], 9)
+            self.assertEqual(public["queue"]["fuel"]["status"], "red")
 
         def test_route_provider_failure_creates_no_visit(self):
             station = self.station()

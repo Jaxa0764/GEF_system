@@ -133,6 +133,12 @@ const WORDS = {
   ],
   open: ["Ochiq", "Открыто", "Open"],
   closed: ["Yopiq", "Закрыто", "Closed"],
+  cars: ["ta mashina", "машин", "cars"],
+  queue_green: ["Erkin", "Свободно", "Free"],
+  queue_yellow: ["O‘rtacha band", "Умеренно загружено", "Moderately busy"],
+  queue_red: ["Band", "Загружено", "Busy"],
+  queue_unknown: ["Noma’lum", "Неизвестно", "Unknown"],
+  queue_stale: ["AI ma’lumoti eskirgan", "Данные AI устарели", "AI reading is stale"],
   available: ["Mavjud", "Есть в наличии", "Available"],
   unavailable: ["Mavjud emas", "Нет в наличии", "Unavailable"],
   unknown: ["Noma’lum", "Неизвестно", "Unknown"],
@@ -923,9 +929,26 @@ function priceHTML(station, category = S.category) {
   if (!products.length) products = station.products;
   return `<div class="price-area">${products.map((p) => `<div class="price-line"><span>${esc(p.grade || t(p.category))}${!p.available ? ` <small style="color:var(--red)">· ${esc(t("unavailable"))}</small>` : ""}</span><span><strong>${num(p.price)}</strong> <small>${esc(t("sum"))}/${esc(p.unit)}</small></span></div>${["metan", "propan"].includes(p.category) ? `<div class="service-extra">${esc(t("pressure"))}: <b>${num(p.pressure)} ${esc(p.pressure_unit)}</b> · ${esc(t("measured"))}: ${esc(date(p.measured_at))}</div>` : ""}${p.category === "elektr" ? `<div class="service-extra">${esc(t("power"))}: ${num(p.power_kw)} kW · ${esc(t("connectors"))}: ${esc(p.connectors || t("unknown"))}</div>` : ""}`).join("")}</div>`;
 }
+function stationQueue(station, category = S.category) {
+  return station.queue?.[category] || null;
+}
+function currentQueue(station, category = S.category) {
+  const queue = stationQueue(station, category);
+  return queue && !queue.stale && ["green", "yellow", "red"].includes(queue.status)
+    ? queue
+    : null;
+}
+function queueText(queue) {
+  return `${queue.cars} ${t("cars")} · ${t("queue_" + queue.status)}`;
+}
 function stationCard(station, favorite = false) {
   const category = favorite ? station.categories[0] : S.category;
-  return `<article class="panel station-card ${S.selected === station.id ? "selected" : ""}" data-action="select-station" data-id="${station.id}" tabindex="0" role="button" aria-label="${esc(station.name)}"><div class="card-labels"><span class="badge ${station.open ? "open" : "closed"}"><span class="dot"></span>${esc(t(station.open ? "open" : "closed"))}</span>${station.demo ? `<span class="badge demo">${esc(t("demo"))}</span>` : ""}</div><button class="icon-btn card-fav ${S.favoriteIds.has(station.id) ? "saved" : ""}" data-action="favorite" data-id="${station.id}" aria-label="${esc(t(S.favoriteIds.has(station.id) ? "favorite_removed" : "favorite_added"))}">${icon("heart")}</button><div class="title">${esc(station.name)}</div><div class="address">${esc(station.address)}</div>${favorite ? `<div class="row wrap" style="margin-bottom:10px">${station.categories.map((c) => `<span class="badge">${esc(t(c))}</span>`).join("")}</div>` : ""}${priceHTML(station, category)}<div class="card-stats"><span><span class="star-text">★</span> ${num(station.rating)} <small>(${station.ratings_count} ${esc(t("ratings"))})</small></span><span>${station.visits} ${esc(t("visits"))}</span></div><div class="card-stats">${icon("route")}<span class="grow">${station.distance !== null ? `${num(station.distance)} ${esc(t("km"))} · ${esc(t("straight_line"))}` : esc(t("distance_unknown"))}</span></div><div class="card-schedule">${esc(t("hours"))}: ${esc(scheduleLabel(station))}</div><div class="card-updated">${esc(t("updated"))}: ${esc(date(station.updated_at))}</div><div class="card-actions">${favorite ? `<button class="btn small danger" data-action="remove-favorite" data-id="${station.id}">${icon("trash")}${esc(t("delete"))}</button>` : `<button class="btn small" data-action="station-detail" data-id="${station.id}">${esc(t("view"))}</button>`}<button class="btn small primary" data-action="start" data-id="${station.id}">${icon("route")}${esc(t("start"))}</button></div></article>`;
+  const queue = currentQueue(station, category);
+  const queueRecord = stationQueue(station, category);
+  const queueBadge = queueRecord
+    ? `<span class="badge queue-badge ${queue ? queue.status : "unknown"}">${esc(queue ? queueText(queue) : t("queue_stale"))}</span>`
+    : "";
+  return `<article class="panel station-card ${S.selected === station.id ? "selected" : ""}" data-action="select-station" data-id="${station.id}" tabindex="0" role="button" aria-label="${esc(station.name)}"><div class="card-labels"><span class="badge ${station.open ? "open" : "closed"}"><span class="dot"></span>${esc(t(station.open ? "open" : "closed"))}</span>${queueBadge}${station.demo ? `<span class="badge demo">${esc(t("demo"))}</span>` : ""}</div><button class="icon-btn card-fav ${S.favoriteIds.has(station.id) ? "saved" : ""}" data-action="favorite" data-id="${station.id}" aria-label="${esc(t(S.favoriteIds.has(station.id) ? "favorite_removed" : "favorite_added"))}">${icon("heart")}</button><div class="title">${esc(station.name)}</div><div class="address">${esc(station.address)}</div>${favorite ? `<div class="row wrap" style="margin-bottom:10px">${station.categories.map((c) => `<span class="badge">${esc(t(c))}</span>`).join("")}</div>` : ""}${priceHTML(station, category)}<div class="card-stats"><span><span class="star-text">★</span> ${num(station.rating)} <small>(${station.ratings_count} ${esc(t("ratings"))})</small></span><span>${station.visits} ${esc(t("visits"))}</span></div><div class="card-stats">${icon("route")}<span class="grow">${station.distance !== null ? `${num(station.distance)} ${esc(t("km"))} · ${esc(t("straight_line"))}` : esc(t("distance_unknown"))}</span></div><div class="card-schedule">${esc(t("hours"))}: ${esc(scheduleLabel(station))}</div><div class="card-updated">${esc(t("updated"))}: ${esc(date(station.updated_at))}</div><div class="card-actions">${favorite ? `<button class="btn small danger" data-action="remove-favorite" data-id="${station.id}">${icon("trash")}${esc(t("delete"))}</button>` : `<button class="btn small" data-action="station-detail" data-id="${station.id}">${esc(t("view"))}</button>`}<button class="btn small primary" data-action="start" data-id="${station.id}">${icon("route")}${esc(t("start"))}</button></div></article>`;
 }
 let stationSeq = 0;
 async function loadStations(showLoading = false) {
@@ -1142,10 +1165,13 @@ function renderMarkers() {
     const cat = station.categories.includes(S.category)
       ? S.category
       : station.categories[0];
+    const queue = currentQueue(station, cat);
+    const queueRecord = stationQueue(station, cat);
+    const queueClass = queueRecord ? " queue-" + (queue ? queue.status : "unknown") : "";
     const marker = L.marker([station.lat, station.lng], {
       icon: L.divIcon({
         className: "station-pin " + (station.open ? "" : "closed"),
-        html: `<div class="pin-inner ${cat}">${icon(catIcon(cat))}</div>`,
+        html: `<div class="pin-inner ${cat}${queueClass}">${icon(catIcon(cat))}</div>`,
         iconSize: [35, 35],
         iconAnchor: [17, 35],
         popupAnchor: [0, -30],
@@ -1161,6 +1187,13 @@ function renderMarkers() {
       (station.demo ? " · " + t("demo") : "");
     line.style.margin = "6px 0";
     content.append(line);
+    if (queueRecord) {
+      const queueLine = document.createElement("p");
+      queueLine.className = "queue-marker-line " + (queue ? queue.status : "unknown");
+      queueLine.textContent = queue ? queueText(queue) : t("queue_stale");
+      queueLine.style.margin = "6px 0";
+      content.append(queueLine);
+    }
     const btn = document.createElement("button");
     btn.className = "btn small primary";
     btn.textContent = t("start");
